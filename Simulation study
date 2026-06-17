@@ -1,0 +1,263 @@
+# ============================================================================
+# SIMULATION STUDY FOR STIITL-WEIBULL DISTRIBUTION
+# Methods: MLE, LSE, MPS
+# ============================================================================
+
+rm(list=ls(all=TRUE))
+
+# ----------------------------------------------------------------------------
+# 1. Define the STIITL-Weibull Distribution Functions
+# ----------------------------------------------------------------------------
+
+# PDF
+pdf_STIITLW <- function(x, rho, alpha, lambda) {
+  # Using the parametrization from the table: rho, alpha, lambda
+  # The CDF is: F(x) = 1 - exp(-lambda * x^alpha)  (Weibull)
+  # Then the STIITL transformation: G(x) = 1 - (1 - F(x)^2)^rho
+  # Then Secant Type II transformation
+  
+  F_weibull <- 1 - exp(-lambda * x^alpha)
+  G <- 1 - (1 - F_weibull^2)^rho
+  f_weibull <- lambda * alpha * x^(alpha-1) * exp(-lambda * x^alpha)
+  g <- 2 * rho * f_weibull * F_weibull * (1 - F_weibull^2)^(rho-1)
+  
+  # Secant Type II transformation
+  sec <- function(z) 1/cos(z)
+  term <- (pi/3) * G
+  f <- (pi/3) * g * sec(term) * tan(term)
+  
+  f[is.na(f) | is.infinite(f)] <- 0
+  return(f)
+}
+
+# CDF
+CDF_STIITLW <- function(x, rho, alpha, lambda) {
+  F_weibull <- 1 - exp(-lambda * x^alpha)
+  G <- 1 - (1 - F_weibull^2)^rho
+  sec <- function(z) 1/cos(z)
+  F <- sec((pi/3) * G) - 1
+  F[F < 0] <- 0
+  F[F > 1] <- 1
+  return(F)
+}
+
+# Quantile function
+quantile_STIITLW <- function(u, rho, alpha, lambda) {
+  # Inverse of the CDF using numerical method
+  fn <- function(x) CDF_STIITLW(x, rho, alpha, lambda) - u
+  root <- tryCatch(uniroot(fn, interval = c(0, 100))$root, error = function(e) NA)
+  return(root)
+}
+
+# ----------------------------------------------------------------------------
+# 2. MLE Negative Log-Likelihood
+# ----------------------------------------------------------------------------
+neg_loglik_mle <- function(par, x) {
+  rho <- par[1]; alpha <- par[2]; lambda <- par[3]
+  if (rho <= 0 || alpha <= 0 || lambda <= 0) return(1e10)
+  f <- pdf_STIITLW(x, rho, alpha, lambda)
+  f[f <= 0] <- 1e-300
+  -sum(log(f))
+}
+
+# ----------------------------------------------------------------------------
+# 3. LSE Objective Function
+# ----------------------------------------------------------------------------
+lse_obj <- function(par, x) {
+  rho <- par[1]; alpha <- par[2]; lambda <- par[3]
+  if (rho <= 0 || alpha <= 0 || lambda <= 0) return(1e10)
+  n <- length(x)
+  x_sorted <- sort(x)
+  F_emp <- (1:n) / (n + 1)
+  F_theo <- CDF_STIITLW(x_sorted, rho, alpha, lambda)
+  sum((F_emp - F_theo)^2)
+}
+
+# ----------------------------------------------------------------------------
+# 4. MPS Negative Log-Likelihood (Maximum Product of Spacings)
+# ----------------------------------------------------------------------------
+neg_loglik_mps <- function(par, x) {
+  rho <- par[1]; alpha <- par[2]; lambda <- par[3]
+  if (rho <= 0 || alpha <= 0 || lambda <= 0) return(1e10)
+  x_sorted <- sort(x)
+  n <- length(x_sorted)
+  F_vals <- CDF_STIITLW(x_sorted, rho, alpha, lambda)
+  F_vals <- pmax(pmin(F_vals, 1 - 1e-10), 1e-10)
+  F0 <- 0
+  Fn1 <- 1
+  spacings <- diff(c(F0, F_vals, Fn1))
+  spacings <- pmax(spacings, 1e-10)
+  -sum(log(spacings))
+}
+
+# ----------------------------------------------------------------------------
+# 5. Simulation Function for a Single Sample Size
+# ----------------------------------------------------------------------------
+run_simulation <- function(n, true_rho, true_alpha, true_lambda, nsim = 500) {
+  
+  # Storage for all methods
+  mle_rho <- mle_alpha <- mle_lambda <- c()
+  lse_rho <- lse_alpha <- lse_lambda <- c()
+  mps_rho <- mps_alpha <- mps_lambda <- c()
+  
+  set.seed(123)
+  
+  for (i in 1:nsim) {
+    # Generate uniform random numbers
+    u <- runif(n)
+    
+    # Generate data using inverse transform (numerical)
+    x <- numeric(n)
+    for (j in 1:n) {
+      fn <- function(t) CDF_STIITLW(t, true_rho, true_alpha, true_lambda) - u[j]
+      tryCatch({
+        x[j] <- uniroot(fn, interval = c(0, 10))$root
+      }, error = function(e) {
+        x[j] <- NA
+      })
+    }
+    x <- x[!is.na(x)]
+    if (length(x) < n/2) next
+    
+    # MLE
+    tryCatch({
+      opt_mle <- optim(c(true_rho, true_alpha, true_lambda), neg_loglik_mle, x = x,
+                       method = "L-BFGS-B", lower = c(0.01, 0.01, 0.01),
+                       upper = c(10, 10, 10), control = list(maxit = 500))
+      if (opt_mle$convergence == 0) {
+        mle_rho <- c(mle_rho, opt_mle$par[1])
+        mle_alpha <- c(mle_alpha, opt_mle$par[2])
+        mle_lambda <- c(mle_lambda, opt_mle$par[3])
+      }
+    }, error = function(e) {})
+    
+    # LSE
+    tryCatch({
+      opt_lse <- optim(c(true_rho, true_alpha, true_lambda), lse_obj, x = x,
+                       method = "L-BFGS-B", lower = c(0.01, 0.01, 0.01),
+                       upper = c(10, 10, 10), control = list(maxit = 500))
+      if (opt_lse$convergence == 0) {
+        lse_rho <- c(lse_rho, opt_lse$par[1])
+        lse_alpha <- c(lse_alpha, opt_lse$par[2])
+        lse_lambda <- c(lse_lambda, opt_lse$par[3])
+      }
+    }, error = function(e) {})
+    
+    # MPS
+    tryCatch({
+      opt_mps <- optim(c(true_rho, true_alpha, true_lambda), neg_loglik_mps, x = x,
+                       method = "L-BFGS-B", lower = c(0.01, 0.01, 0.01),
+                       upper = c(10, 10, 10), control = list(maxit = 500))
+      if (opt_mps$convergence == 0) {
+        mps_rho <- c(mps_rho, opt_mps$par[1])
+        mps_alpha <- c(mps_alpha, opt_mps$par[2])
+        mps_lambda <- c(mps_lambda, opt_mps$par[3])
+      }
+    }, error = function(e) {})
+  }
+  
+  # Function to compute summary statistics
+  compute_stats <- function(est, true) {
+    est <- est[!is.na(est)]
+    if (length(est) == 0) return(c(Mean = NA, Bias = NA, RMSE = NA))
+    mean_est <- mean(est)
+    bias <- mean_est - true
+    mse <- mean((est - true)^2)
+    rmse <- sqrt(mse)
+    return(c(Mean = mean_est, Bias = bias, RMSE = rmse))
+  }
+  
+  # Compile results
+  results <- data.frame(
+    Method = c("MLE", "LSE", "MPS"),
+    rho_Mean = c(compute_stats(mle_rho, true_rho)[1],
+                 compute_stats(lse_rho, true_rho)[1],
+                 compute_stats(mps_rho, true_rho)[1]),
+    rho_Bias = c(compute_stats(mle_rho, true_rho)[2],
+                 compute_stats(lse_rho, true_rho)[2],
+                 compute_stats(mps_rho, true_rho)[2]),
+    rho_RMSE = c(compute_stats(mle_rho, true_rho)[3],
+                 compute_stats(lse_rho, true_rho)[3],
+                 compute_stats(mps_rho, true_rho)[3]),
+    alpha_Mean = c(compute_stats(mle_alpha, true_alpha)[1],
+                   compute_stats(lse_alpha, true_alpha)[1],
+                   compute_stats(mps_alpha, true_alpha)[1]),
+    alpha_Bias = c(compute_stats(mle_alpha, true_alpha)[2],
+                   compute_stats(lse_alpha, true_alpha)[2],
+                   compute_stats(mps_alpha, true_alpha)[2]),
+    alpha_RMSE = c(compute_stats(mle_alpha, true_alpha)[3],
+                   compute_stats(lse_alpha, true_alpha)[3],
+                   compute_stats(mps_alpha, true_alpha)[3]),
+    lambda_Mean = c(compute_stats(mle_lambda, true_lambda)[1],
+                    compute_stats(lse_lambda, true_lambda)[1],
+                    compute_stats(mps_lambda, true_lambda)[1]),
+    lambda_Bias = c(compute_stats(mle_lambda, true_lambda)[2],
+                    compute_stats(lse_lambda, true_lambda)[2],
+                    compute_stats(mps_lambda, true_lambda)[2]),
+    lambda_RMSE = c(compute_stats(mle_lambda, true_lambda)[3],
+                    compute_stats(lse_lambda, true_lambda)[3],
+                    compute_stats(mps_lambda, true_lambda)[3])
+  )
+  
+  return(results)
+}
+
+# ----------------------------------------------------------------------------
+# 6. Run Simulations for Different Parameter Sets and Sample Sizes
+# ----------------------------------------------------------------------------
+
+# Parameter Set 1: rho = 2.0, alpha = 1.5, lambda = 1.0
+param_set1 <- list(rho = 2.0, alpha = 1.5, lambda = 1.0)
+sample_sizes1 <- c(50, 100, 150, 500, 750, 1000)
+
+cat("\n", paste(rep("=", 80), collapse = ""), "\n")
+cat("PARAMETER SET 1: rho = 2.0, alpha = 1.5, lambda = 1.0\n")
+cat(paste(rep("=", 80), collapse = ""), "\n")
+
+results_set1 <- list()
+for (n in sample_sizes1) {
+  cat("\nRunning n =", n, "...\n")
+  results_set1[[paste0("n", n)]] <- run_simulation(n, param_set1$rho, param_set1$alpha, param_set1$lambda, nsim = 500)
+  print(results_set1[[paste0("n", n)]])
+}
+
+# Parameter Set 2: rho = 1.5, alpha = 1.2, lambda = 0.8
+param_set2 <- list(rho = 1.5, alpha = 1.2, lambda = 0.8)
+sample_sizes2 <- c(50, 70, 100, 150, 250, 500, 750, 1000)
+
+cat("\n", paste(rep("=", 80), collapse = ""), "\n")
+cat("PARAMETER SET 2: rho = 1.5, alpha = 1.2, lambda = 0.8\n")
+cat(paste(rep("=", 80), collapse = ""), "\n")
+
+results_set2 <- list()
+for (n in sample_sizes2) {
+  cat("\nRunning n =", n, "...\n")
+  results_set2[[paste0("n", n)]] <- run_simulation(n, param_set2$rho, param_set2$alpha, param_set2$lambda, nsim = 500)
+  print(results_set2[[paste0("n", n)]])
+}
+
+# Parameter Set 3: rho = 2.5, alpha = 2.0, lambda = 1.5
+param_set3 <- list(rho = 2.5, alpha = 2.0, lambda = 1.5)
+sample_sizes3 <- c(50, 70, 100, 150, 250, 500, 750, 1000)
+
+cat("\n", paste(rep("=", 80), collapse = ""), "\n")
+cat("PARAMETER SET 3: rho = 2.5, alpha = 2.0, lambda = 1.5\n")
+cat(paste(rep("=", 80), collapse = ""), "\n")
+
+results_set3 <- list()
+for (n in sample_sizes3) {
+  cat("\nRunning n =", n, "...\n")
+  results_set3[[paste0("n", n)]] <- run_simulation(n, param_set3$rho, param_set3$alpha, param_set3$lambda, nsim = 500)
+  print(results_set3[[paste0("n", n)]])
+}
+
+# ----------------------------------------------------------------------------
+# 7. Print completion message
+# ----------------------------------------------------------------------------
+cat("\n", paste(rep("=", 80), collapse = ""), "\n")
+cat("SIMULATION COMPLETED SUCCESSFULLY\n")
+cat(paste(rep("=", 80), collapse = ""), "\n")
+
+
+
+5
